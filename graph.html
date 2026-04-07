@@ -32,6 +32,38 @@
   .pact-viewport.is-dragging {
     cursor: grabbing;
   }
+  .pact-title {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    z-index: 30;
+    transform: translateX(-50%);
+    width: min(calc(100vw - 32px), 720px);
+    pointer-events: none;
+    text-align: center;
+    color: #f4dec1;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-shadow: 0 1px 10px rgba(0, 0, 0, 0.45);
+  }
+  .pact-disclaimer {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 25;
+    transform: translateX(-50%);
+    width: min(calc(100vw - 32px), 820px);
+    pointer-events: auto;
+    text-align: center;
+    color: rgba(244, 222, 193, 0.7);
+    font-size: 12px;
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+  .pact-disclaimer a {
+    color: rgba(255, 231, 186, 0.9);
+  }
   .pact-canvas {
     position: relative;
     transform-origin: 0 0;
@@ -101,12 +133,25 @@
     box-shadow: 0 0 0 2px rgba(255, 228, 157, 0.3), 0 12px 28px rgba(0,0,0,0.6);
   }
   .pact-controls {
-    position: absolute;
-    top: 12px;
-    right: 12px;
+    position: fixed;
+    left: 50%;
+    top: 54px;
     z-index: 20;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    transform: translateX(-50%);
+  }
+  .pact-controls-buttons {
     display: flex;
     gap: 8px;
+  }
+  .pact-controls-label {
+    color: rgba(244, 222, 193, 0.78);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
   .pact-controls button,
   .pact-fullscreen-close {
@@ -200,6 +245,22 @@
     color: rgba(247, 231, 193, 0.72);
   }
   @media (max-width: 640px) {
+    .pact-controls {
+      display: flex;
+      top: 72px;
+      z-index: 35;
+    }
+    .pact-title {
+      top: 12px;
+      width: calc(100vw - 24px);
+      font-size: 16px;
+      letter-spacing: 0.03em;
+    }
+    .pact-disclaimer {
+      bottom: 8px;
+      width: calc(100vw - 24px);
+      font-size: 11px;
+    }
     .node-modal {
       left: 50%;
       bottom: 12px;
@@ -214,6 +275,15 @@
     }
   }
 </style></head><body><div class="osrs-pact-root" id="osrs-pact">
+      <div class="pact-title">OSRS Leagues 6 Demonic Pacts - Unlocked Pacts Tree</div>
+      <div class="pact-disclaimer">Community-made reference tool. Not affiliated with Jagex or Old School RuneScape. Source: <a href="https://secure.runescape.com/m=news/an-invitation?oldschool=1" target="_blank" rel="noopener noreferrer">OSRS Blog Post</a>.</div>
+      <div class="pact-controls" aria-label="Zoom controls">
+        <div class="pact-controls-buttons">
+          <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+          <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+        </div>
+        <div class="pact-controls-label">Zoom</div>
+      </div>
       <div class="global-error" id="global-error"></div>
       <div class="pact-viewport" id="pact-viewport">
         <button class="pact-fullscreen-close" id="exit-fullscreen" title="Exit fullscreen">✕</button>
@@ -254,8 +324,10 @@
   const modal = document.getElementById('node-modal');
   const contractText = document.getElementById('contract-text');
   const contractInputRow = document.getElementById('contract-input-row');
+  const zoomInButton = document.getElementById('zoom-in');
+  const zoomOutButton = document.getElementById('zoom-out');
   const rawNodeData = document.getElementById('node-data-json');
-  if (!root || !viewport || !canvas || !svg || !nodesLayer || !modal || !contractText || !rawNodeData) return;
+  if (!root || !viewport || !canvas || !svg || !nodesLayer || !modal || !contractText || !rawNodeData || !zoomInButton || !zoomOutButton) return;
 
   let nodeData = {};
   try {
@@ -278,7 +350,9 @@
   const getDefaultZoom = () => (isMobileViewport() ? mobileDefaultZoom : desktopDefaultZoom);
   let zoom = getDefaultZoom();
   let dragState = null;
+  let pinchState = null;
   let suppressNextClick = false;
+  const activePointers = new Map();
   const originNode = nodes.find((node) => node.dataset.nodeId === 'AA') || nodes[0] || null;
   const originX = originNode ? parseFloat(originNode.style.left || '0') : 0;
   const originY = originNode ? parseFloat(originNode.style.top || '0') : 0;
@@ -468,7 +542,7 @@
   };
 
   const getHorizontalCenterBiasPx = () => {
-    return isMobileViewport() ? viewport.clientWidth * 0.07 : 0;
+    return isMobileViewport() ? viewport.clientWidth * 0.07 : viewport.clientWidth * 0.05;
   };
 
   const centerViewportOnFocusNode = () => {
@@ -487,12 +561,43 @@
     zoomAroundPoint(nextZoom, focusClientX, focusClientY);
   };
 
+  const isViewportGestureTarget = (target) => {
+    return target instanceof Element && !target.closest('.pact-node') && !target.closest('#node-modal');
+  };
+
+  const updateActivePointer = (event) => {
+    if (event.pointerType !== 'touch') return;
+    activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  };
+
+  const clearActivePointer = (event) => {
+    if (event.pointerType !== 'touch') return;
+    activePointers.delete(event.pointerId);
+  };
+
+  const startPinch = () => {
+    const pointers = [...activePointers.values()];
+    if (pointers.length < 2) return;
+    const [a, b] = pointers;
+    pinchState = {
+      distance: Math.hypot(b.x - a.x, b.y - a.y),
+      centerX: (a.x + b.x) / 2,
+      centerY: (a.y + b.y) / 2
+    };
+    dragState = null;
+    viewport.classList.remove('is-dragging');
+  };
+
   const beginDrag = (event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (event.target instanceof Element) {
-      if (event.target.closest('.pact-node') || event.target.closest('#node-modal')) {
-        return;
+    if (!isViewportGestureTarget(event.target)) return;
+    updateActivePointer(event);
+    if (activePointers.size >= 2) {
+      startPinch();
+      if (viewport.hasPointerCapture(event.pointerId)) {
+        viewport.releasePointerCapture(event.pointerId);
       }
+      return;
     }
     dragState = {
       pointerId: event.pointerId,
@@ -507,6 +612,24 @@
   };
 
   const updateDrag = (event) => {
+    updateActivePointer(event);
+    if (pinchState && activePointers.size >= 2) {
+      const [a, b] = [...activePointers.values()];
+      const distance = Math.hypot(b.x - a.x, b.y - a.y);
+      if (distance > 0) {
+        const scale = distance / pinchState.distance;
+        const centerX = (a.x + b.x) / 2;
+        const centerY = (a.y + b.y) / 2;
+        zoomAroundPoint(zoom * scale, centerX, centerY);
+        pinchState = {
+          distance,
+          centerX,
+          centerY
+        };
+        suppressNextClick = true;
+      }
+      return;
+    }
     if (!dragState || dragState.pointerId !== event.pointerId) return;
     const deltaX = event.clientX - dragState.startX;
     const deltaY = event.clientY - dragState.startY;
@@ -520,6 +643,19 @@
   };
 
   const finishDrag = (event) => {
+    const wasPinching = Boolean(pinchState);
+    clearActivePointer(event);
+    if (wasPinching) {
+      if (activePointers.size >= 2) {
+        startPinch();
+      } else {
+        pinchState = null;
+        suppressNextClick = true;
+        setTimeout(() => {
+          suppressNextClick = false;
+        }, 0);
+      }
+    }
     if (!dragState || dragState.pointerId !== event.pointerId) return false;
     const wasDrag = dragState.moved;
     const tappedElement = !wasDrag ? document.elementFromPoint(event.clientX, event.clientY) : null;
@@ -549,6 +685,12 @@
     const direction = event.deltaY > 0 ? 1 / zoomStep : zoomStep;
     zoomAroundPoint(zoom * direction, event.clientX, event.clientY);
   }, { passive: false });
+  zoomInButton.addEventListener('click', () => {
+    zoomAroundFocusNode(zoom * zoomStep);
+  });
+  zoomOutButton.addEventListener('click', () => {
+    zoomAroundFocusNode(zoom / zoomStep);
+  });
 
   viewport.addEventListener('click', (event) => {
     if (!(event.target instanceof Element)) return;
